@@ -49,9 +49,15 @@ jobs:
         env:
           DEVELOPER_PRINCIPAL_ID: ${{ vars.DEVELOPER_PRINCIPAL_ID }}
           DATAVERSE_URL: ${{ vars.DATAVERSE_URL }}
+          API_CLIENT_ID: ${{ vars.API_CLIENT_ID }}
+          API_AUDIENCE: ${{ vars.API_AUDIENCE }}
         run: |
           if [[ -z "$DATAVERSE_URL" ]]; then
             echo "DATAVERSE_URL must be set in the ${{ inputs.environment }} GitHub environment."
+            exit 1
+          fi
+          if [[ -z "$API_CLIENT_ID" || -z "$API_AUDIENCE" ]]; then
+            echo "API_CLIENT_ID and API_AUDIENCE must be set in the ${{ inputs.environment }} GitHub environment."
             exit 1
           fi
 

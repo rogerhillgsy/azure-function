@@ -1,5 +1,6 @@
 using Azure.Core;
 using Azure.Identity;
+using Azure.Messaging.ServiceBus;
 using MessageProcessor.Contacts;
 using MessageProcessor.Handlers;
 using Microsoft.PowerPlatform.Dataverse.Client;
@@ -42,6 +43,19 @@ builder.Services.AddSingleton<TokenCredential>(_ => new DefaultAzureCredential(
     {
         ManagedIdentityClientId = builder.Configuration["ServiceBusConnection:clientId"],
     }));
+builder.Services.AddSingleton<ServiceBusClient>(serviceProvider =>
+{
+    var serviceBusNamespace = builder.Configuration["ServiceBusConnection:fullyQualifiedNamespace"]
+        ?? throw new InvalidOperationException("ServiceBusConnection:fullyQualifiedNamespace is required.");
+    var credential = serviceProvider.GetRequiredService<TokenCredential>();
+    return new ServiceBusClient(serviceBusNamespace, credential);
+});
+builder.Services.AddSingleton<ServiceBusSender>(serviceProvider =>
+{
+    var queueName = builder.Configuration["ServiceBusQueueName"]
+        ?? throw new InvalidOperationException("ServiceBusQueueName is required.");
+    return serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(queueName);
+});
 builder.Services.AddSingleton<ServiceClient>(serviceProvider =>
 {
     var dataverseOptions = serviceProvider.GetRequiredService<IOptions<DataverseOptions>>().Value;

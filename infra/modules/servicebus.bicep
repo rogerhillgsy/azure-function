@@ -7,6 +7,9 @@ param tags object
 @description('Function app identity that receives (and completes / dead-letters) messages.')
 param receiverPrincipalId string
 
+@description('Function app identity that sends submitted orders to the queue.')
+param senderPrincipalId string
+
 @description('Optional user/group object ID granted send + receive for local testing.')
 param developerPrincipalId string = ''
 
@@ -45,6 +48,16 @@ resource receiverRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', dataReceiverRoleId)
     principalId: receiverPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource senderRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(queue.id, senderPrincipalId, dataSenderRoleId)
+  scope: queue
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', dataSenderRoleId)
+    principalId: senderPrincipalId
     principalType: 'ServicePrincipal'
   }
 }

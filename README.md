@@ -1,6 +1,6 @@
 # Service Bus–triggered Azure Function
 
-A .NET 10 isolated-worker Azure Function that processes messages from an Azure Service Bus queue, with Bicep infrastructure and a GitHub Actions pipeline that deploys both.
+A .NET 10 isolated-worker Azure Function that accepts authenticated order submissions through Azure API Management, queues them in Azure Service Bus, and processes them asynchronously.
 
 Nothing uses connection strings or keys. The function reaches Storage, Service Bus and Application Insights through a user-assigned managed identity, and the pipeline logs in to Azure with GitHub OIDC (no client secrets).
 
@@ -8,10 +8,11 @@ Nothing uses connection strings or keys. The function reaches Storage, Service B
 
 | Resource | Notes |
 |---|---|
-| Function App (Flex Consumption, Linux) | .NET 10 isolated; scales on queue length |
+| Function App (Flex Consumption, Linux) | .NET 10 isolated; scales on queue length; Entra-authenticated HTTP endpoint |
+| API Management | Consumption tier by default; validates Entra tokens and calls the Function using its managed identity |
 | Service Bus namespace + `orders` queue | SAS/local auth disabled; max delivery 10, then dead-letter |
 | Storage account | Host storage + deployment package container; shared-key access disabled |
-| User-assigned managed identity | Granted Blob/Queue/Table data roles, Service Bus Data Receiver, Monitoring Metrics Publisher; configure it as a Dataverse application user with contact read permission |
+| User-assigned managed identities | Function identity gets Storage, Service Bus sender/receiver, and Monitoring Metrics Publisher roles; APIM identity is the only allowed Function HTTP caller |
 | Application Insights + Log Analytics | Local auth disabled; Entra ID ingestion |
 
 ## Repo layout
@@ -26,7 +27,7 @@ infra/
   main.bicep           entry point (resource group scope)
   main.dev.bicepparam
   main.prod.bicepparam
-  modules/             monitoring, storage, servicebus, functionapp
+  modules/             monitoring, storage, servicebus, functionapp, apim
 scripts/
   bootstrap-azure.sh   one-off: resource group, OIDC app registration, RBAC, GitHub variables
 src/MessageProcessor/  the function app
@@ -65,9 +66,13 @@ For each environment this creates:
 
 Then add **required reviewers** on the `prod` environment (Settings → Environments → prod) so prod deployments wait for approval.
 
+Register an API in Microsoft Entra ID, set its access-token version to 2, and configure its Application ID URI (for example, `api://<application-client-id>`). Set `API_CLIENT_ID` to the app registration's client ID and `API_AUDIENCE` to that URI in each GitHub environment (`dev` and `prod`). The Function App and APIM gateway validate the audience or client ID. APIM uses its managed identity to call the Function; the Function's App Service authentication allows only that identity. For managed-identity token issuance, configure an application permission/app role on the API registration and assign it to APIM's managed identity after the first deployment (its object ID is the `apimIdentityPrincipalId` output). Client applications also need the appropriate permission to request API tokens.
+
 Set the `DATAVERSE_URL` variable in each GitHub environment (`dev` and `prod`) to its Dataverse HTTPS URL, for example `https://<organization>.crm.dynamics.com`. The deployment configures this URL on the Function App. In each Dataverse environment, add the Function App's user-assigned managed identity as an application user and grant it a security role with read access to contacts and the `fullname`, `mobilephone`, and `emailaddress1` columns.
 
 Optional: set `DEVELOPER_PRINCIPAL_ID` (your Entra object ID) on the `dev` environment to get send/receive rights on the dev queue for local debugging.
+
+The Bicep deployment outputs `ordersApiUrl` (the APIM gateway endpoint) and `apimIdentityPrincipalId`. The API accepts `POST /orders` with an order JSON body and returns `202 Accepted` after enqueuing it. It requires a bearer token issued by the configured Entra tenant for `API_AUDIENCE`.
 
 ### 2. Pipeline behaviour
 
@@ -94,7 +99,7 @@ You need the `Azure Service Bus Data Receiver` role on the queue (see `DEVELOPER
 { "orderId": "ord-1", "customerId": "<contact-guid>", "amount": 42.5, "createdAt": "2026-10-15T10:00:00Z" }
 ```
 
-For local Dataverse access, set `Dataverse__Url` in `local.settings.json` and ensure the identity selected by `DefaultAzureCredential` is also configured as a Dataverse application user with the contact permissions above. `customerId` must contain the contact's Dataverse GUID.
+For local Dataverse access, set `Dataverse__Url` in `local.settings.json` and ensure the identity selected by `DefaultAzureCredential` is also configured as a Dataverse application user with the contact permissions above. `customerId` must contain the contact's Dataverse GUID. To test HTTP submission locally, post to `http://localhost:7071/api/orders`; local Functions does not have the deployed App Service Entra authentication settings.
 
 ## Customising
 

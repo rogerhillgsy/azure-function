@@ -14,6 +14,10 @@ param queueName string
 param dataverseUrl string
 param maximumInstanceCount int
 param instanceMemoryMB int
+param tenantId string
+param apiClientId string
+param apiAudience string
+param apimIdentityClientId string
 
 resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   name: planName
@@ -82,6 +86,40 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
       runtime: {
         name: 'dotnet-isolated'
         version: '10.0'
+      }
+    }
+  }
+}
+
+resource authSettings 'Microsoft.Web/sites/config@2022-03-01' = {
+  parent: functionApp
+  name: 'authsettingsV2'
+  properties: {
+    platform: {
+      enabled: true
+    }
+    globalValidation: {
+      requireAuthentication: true
+      unauthenticatedClientAction: 'Return401'
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        enabled: true
+        registration: {
+          clientId: apiClientId
+          openIdIssuer: '${environment().authentication.loginEndpoint}${tenantId}/v2.0'
+        }
+        validation: {
+          allowedAudiences: [
+            apiAudience
+            apiClientId
+          ]
+          defaultAuthorizationPolicy: {
+            allowedApplications: [
+              apimIdentityClientId
+            ]
+          }
+        }
       }
     }
   }
