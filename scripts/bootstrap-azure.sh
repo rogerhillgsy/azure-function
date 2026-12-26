@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-off setup per environment: resource group, Entra app registration with a GitHub OIDC
-# federated credential (no client secrets), RBAC on the resource group, and GitHub environment variables.
+# federated credential (no client secrets), RBAC on the resource group, the API app registration
+# (API_CLIENT_ID / API_AUDIENCE), and GitHub environment variables.
 #
 # Usage:
 #   ./scripts/bootstrap-azure.sh <env> <github-owner/repo> [location]
@@ -18,6 +19,8 @@ LOCATION="${3:-uksouth}"
 WORKLOAD="msgproc"
 RG="rg-${WORKLOAD}-${ENV_NAME}"
 APP_NAME="gh-${REPO//\//-}-${ENV_NAME}"
+API_APP_NAME="${WORKLOAD}-api-${ENV_NAME}"
+API_ROLE="Orders.Submit"
 
 SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 TENANT_ID=$(az account show --query tenantId -o tsv)
@@ -47,7 +50,39 @@ if ! az ad app federated-credential show --id "$APP_ID" --federated-credential-i
   }" -o none
 fi
 
-echo "==> Role assignments on $RG"0
+echo "==> API app registration $API_APP_NAME (the audience APIM and the Function App validate)"
+API_CLIENT_ID=$(az ad app list --display-name "$API_APP_NAME" --query "[0].appId" -o tsv)
+if [[ -z "$API_CLIENT_ID" ]]; then
+  API_CLIENT_ID=$(az ad app create --display-name "$API_APP_NAME" --sign-in-audience AzureADMyOrg --query appId -o tsv)
+fi
+API_OBJECT_ID=$(az ad app show --id "$API_CLIENT_ID" --query id -o tsv)
+API_AUDIENCE="api://${API_CLIENT_ID}"
+# Application ID URI + v2 access tokens (so the aud claim is the client ID, which is also accepted).
+MSYS_NO_PATHCONV=1 az rest --method PATCH \
+  --uri "https://graph.microsoft.com/v1.0/applications/${API_OBJECT_ID}" \
+  --headers "Content-Type=application/json" \
+  --body "{\"identifierUris\": [\"${API_AUDIENCE}\"], \"api\": {\"requestedAccessTokenVersion\": 2}}" -o none
+# App role that callers' managed identities (e.g. APIM's) are assigned to request tokens for the API.
+EXISTING_ROLES=$(az ad app show --id "$API_CLIENT_ID" --query "length(appRoles)" -o tsv)
+HAS_ROLE=$(az ad app show --id "$API_CLIENT_ID" --query "length(appRoles[?value=='${API_ROLE}'])" -o tsv)
+if [[ "$HAS_ROLE" == "0" ]]; then
+  if [[ "$EXISTING_ROLES" == "0" ]]; then
+    ROLE_ID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+    ROLE_ID=$(echo "$ROLE_ID" | tr '[:upper:]' '[:lower:]')
+    MSYS_NO_PATHCONV=1 az rest --method PATCH \
+      --uri "https://graph.microsoft.com/v1.0/applications/${API_OBJECT_ID}" \
+      --headers "Content-Type=application/json" \
+      --body "{\"appRoles\": [{\"id\": \"${ROLE_ID}\", \"allowedMemberTypes\": [\"Application\"], \"value\": \"${API_ROLE}\", \"displayName\": \"${API_ROLE}\", \"description\": \"Submit orders to the order API\", \"isEnabled\": true}]}" -o none
+  else
+    echo "    WARNING: $API_APP_NAME already has app roles but none named '$API_ROLE'; add it manually."
+  fi
+fi
+# Service principal, so roles on the API can be assigned to callers.
+if [[ -z "$(az ad sp list --filter "appId eq '$API_CLIENT_ID'" --query "[0].id" -o tsv)" ]]; then
+  az ad sp create --id "$API_CLIENT_ID" -o none
+fi
+
+echo "==> Role assignments on $RG"
 # echo "==> SP ID is $SP_ID"
 # set -x
 # Contributor: create/update resources and deploy code.
@@ -67,13 +102,20 @@ if command -v gh >/dev/null 2>&1; then
   gh variable set AZURE_TENANT_ID       --repo "$REPO" --env "$ENV_NAME" --body "$TENANT_ID"
   gh variable set AZURE_SUBSCRIPTION_ID --repo "$REPO" --env "$ENV_NAME" --body "$SUBSCRIPTION_ID"
   gh variable set AZURE_RESOURCE_GROUP  --repo "$REPO" --env "$ENV_NAME" --body "$RG"
+  gh variable set API_CLIENT_ID         --repo "$REPO" --env "$ENV_NAME" --body "$API_CLIENT_ID"
+  gh variable set API_AUDIENCE          --repo "$REPO" --env "$ENV_NAME" --body "$API_AUDIENCE"
 else
   echo "gh CLI not found. Add these as variables on the '$ENV_NAME' environment in GitHub:"
   echo "  AZURE_CLIENT_ID=$APP_ID"
   echo "  AZURE_TENANT_ID=$TENANT_ID"
   echo "  AZURE_SUBSCRIPTION_ID=$SUBSCRIPTION_ID"
   echo "  AZURE_RESOURCE_GROUP=$RG"
+  echo "  API_CLIENT_ID=$API_CLIENT_ID"
+  echo "  API_AUDIENCE=$API_AUDIENCE"
 fi
 
 echo
 echo "Done. For prod, add required reviewers under Settings > Environments > prod."
+echo "After the first deployment, grant APIM's managed identity the '$API_ROLE' role on the API:"
+echo "  az rest --method POST --uri https://graph.microsoft.com/v1.0/servicePrincipals/<apimIdentityPrincipalId>/appRoleAssignments \\"
+echo "    --body '{\"principalId\":\"<apimIdentityPrincipalId>\",\"resourceId\":\"<API service principal object id>\",\"appRoleId\":\"<role id>\"}'"
