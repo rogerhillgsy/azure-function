@@ -25,6 +25,15 @@ API_ROLE="Orders.Submit"
 SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 TENANT_ID=$(az account show --query tenantId -o tsv)
 
+# The pipeline identity only has resource-group rights, so it can't register resource providers itself.
+echo "==> Registering resource providers"
+for ns in Microsoft.ApiManagement Microsoft.Web Microsoft.ServiceBus Microsoft.Storage \
+          Microsoft.Insights Microsoft.OperationalInsights Microsoft.ManagedIdentity; do
+  if [[ "$(az provider show -n "$ns" --query registrationState -o tsv)" != "Registered" ]]; then
+    az provider register -n "$ns" --wait -o none
+  fi
+done
+
 echo "==> Subscription $SUBSCRIPTION_ID, resource group $RG ($LOCATION)"
 az group create --name "$RG" --location "$LOCATION" --tags workload="$WORKLOAD" environment="$ENV_NAME" -o none
 RG_ID=$(az group show --name "$RG" --query id -o tsv)
